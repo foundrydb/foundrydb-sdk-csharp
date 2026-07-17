@@ -2126,3 +2126,411 @@ public class EdgeRolloutAbortRequest
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Reason { get; set; }
 }
+
+// ----- Edge fleet administration (admin only) -----
+//
+// The platform-owned edge gateway PoPs (points of presence) are created,
+// scaled, rolled, and retired only through the admin endpoints under
+// /admin/edge. A PoP is one edge service with NodeCount >= 2 (a primary that
+// holds the serving floating IP plus one or more hot standbys), giving in-house
+// intra-PoP high availability via floating-IP handoff on failure.
+
+/// <summary>
+/// The admin-facing shape of one edge PoP. NodeCount and TargetNodeCount expose the
+/// PoP's primary-plus-standby sizing for HA.
+/// </summary>
+public class EdgeNode
+{
+    /// <summary>PoP (edge service) UUID.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>Derived service name for the PoP.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>UpCloud zone the PoP runs in.</summary>
+    [JsonPropertyName("zone")]
+    public string Zone { get; set; } = string.Empty;
+
+    /// <summary>Compute plan of the PoP's VMs.</summary>
+    [JsonPropertyName("plan_name")]
+    public string PlanName { get; set; } = string.Empty;
+
+    /// <summary>Current lifecycle status of the PoP.</summary>
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+
+    /// <summary>Number of VMs currently in the PoP.</summary>
+    [JsonPropertyName("node_count")]
+    public int NodeCount { get; set; }
+
+    /// <summary>Desired number of VMs the PoP converges on.</summary>
+    [JsonPropertyName("target_node_count")]
+    public int TargetNodeCount { get; set; }
+}
+
+/// <summary>
+/// Provisions one new edge PoP via POST /admin/edge/nodes. Zone is required; the service
+/// name is derived. NodeCount optionally widens the PoP beyond the default
+/// primary-plus-standby pair; values below the default are raised to it.
+/// </summary>
+public class CreateEdgeNodeRequest
+{
+    /// <summary>UpCloud zone for the new PoP (required).</summary>
+    [JsonPropertyName("zone")]
+    public string Zone { get; set; } = string.Empty;
+
+    /// <summary>Compute plan for the PoP VMs (optional).</summary>
+    [JsonPropertyName("plan_name")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? PlanName { get; set; }
+
+    /// <summary>Number of VMs in the PoP (optional; below the default is raised to it).</summary>
+    [JsonPropertyName("node_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public int NodeCount { get; set; }
+}
+
+/// <summary>
+/// Sets an edge PoP's desired VM count via PATCH /admin/edge/nodes/{nodeId}. NodeCount must
+/// be at least 1; 2 or more keeps the PoP highly available.
+/// </summary>
+public class EdgeNodeScaleRequest
+{
+    /// <summary>Desired VM count for the PoP.</summary>
+    [JsonPropertyName("node_count")]
+    public int NodeCount { get; set; }
+}
+
+/// <summary>
+/// An edge PoP's image-roll progress. InProgress is true while any node still predates the
+/// roll request; RemainingOldNodes counts those old running nodes and ReplacedNodes counts
+/// the running nodes already on the new image.
+/// </summary>
+public class EdgeRollStatus
+{
+    /// <summary>Whether a roll is currently in progress.</summary>
+    [JsonPropertyName("in_progress")]
+    public bool InProgress { get; set; }
+
+    /// <summary>When the roll was requested; null when no roll is active.</summary>
+    [JsonPropertyName("requested_at")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestedAt { get; set; }
+
+    /// <summary>Target number of running nodes for the PoP.</summary>
+    [JsonPropertyName("target_nodes")]
+    public int TargetNodes { get; set; }
+
+    /// <summary>Number of running nodes.</summary>
+    [JsonPropertyName("running_nodes")]
+    public int RunningNodes { get; set; }
+
+    /// <summary>Running nodes that still predate the roll request.</summary>
+    [JsonPropertyName("remaining_old_nodes")]
+    public int RemainingOldNodes { get; set; }
+
+    /// <summary>Running nodes already on the new image.</summary>
+    [JsonPropertyName("replaced_nodes")]
+    public int ReplacedNodes { get; set; }
+}
+
+/// <summary>
+/// The static edge autoscale policy (display only). None of these values feeds a live
+/// scaling decision from the overview endpoint.
+/// </summary>
+public class EdgeAutoscaleConfig
+{
+    /// <summary>Whether the (display-only) autoscale policy is marked enabled.</summary>
+    [JsonPropertyName("enabled")]
+    public bool Enabled { get; set; }
+
+    /// <summary>Maximum PoP node count the policy would allow.</summary>
+    [JsonPropertyName("max_nodes")]
+    public int MaxNodes { get; set; }
+
+    /// <summary>Per-node request rate that would trigger a scale-up.</summary>
+    [JsonPropertyName("scale_up_rps")]
+    public double ScaleUpRps { get; set; }
+
+    /// <summary>Per-node request rate that would trigger a scale-down.</summary>
+    [JsonPropertyName("scale_down_rps")]
+    public double ScaleDownRps { get; set; }
+
+    /// <summary>Cooldown between scaling actions, in seconds.</summary>
+    [JsonPropertyName("cooldown_seconds")]
+    public int CooldownSeconds { get; set; }
+
+    /// <summary>Load-averaging lookback window, in seconds.</summary>
+    [JsonPropertyName("lookback_seconds")]
+    public int LookbackSeconds { get; set; }
+}
+
+/// <summary>
+/// Per-PoP autoscale telemetry for display; it never influences scaling. Present only when
+/// current load or an autoscaler evaluation is available.
+/// </summary>
+public class EdgeAutoscaleState
+{
+    /// <summary>Current aggregate request rate across the PoP.</summary>
+    [JsonPropertyName("current_rps")]
+    public double CurrentRps { get; set; }
+
+    /// <summary>Current per-node request rate.</summary>
+    [JsonPropertyName("per_node_rps")]
+    public double PerNodeRps { get; set; }
+
+    /// <summary>Last autoscaler decision.</summary>
+    [JsonPropertyName("last_decision")]
+    public string LastDecision { get; set; } = string.Empty;
+
+    /// <summary>When the last scaling action ran; null when none.</summary>
+    [JsonPropertyName("last_action_at")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LastActionAt { get; set; }
+
+    /// <summary>Cooldown remaining before the next action, in seconds.</summary>
+    [JsonPropertyName("cooldown_remaining_seconds")]
+    public int CooldownRemainingSeconds { get; set; }
+}
+
+/// <summary>
+/// One VM in an edge PoP. IsServing marks the node currently holding the serving floating IP.
+/// </summary>
+public class EdgeOverviewNode
+{
+    /// <summary>VM UUID.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>VM name.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>Node role (primary or standby).</summary>
+    [JsonPropertyName("role")]
+    public string Role { get; set; } = string.Empty;
+
+    /// <summary>Node lifecycle status.</summary>
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+
+    /// <summary>Whether this node currently holds the serving floating IP.</summary>
+    [JsonPropertyName("is_serving")]
+    public bool IsServing { get; set; }
+}
+
+/// <summary>
+/// An in-flight HA auto-recovery cycle for a PoP (self-heal replacement, failover,
+/// scale-out). Present on an overview row only while recovery is active.
+/// </summary>
+public class EdgeRecoveryStatus
+{
+    /// <summary>Whether a recovery cycle is in progress.</summary>
+    [JsonPropertyName("in_progress")]
+    public bool InProgress { get; set; }
+
+    /// <summary>Current recovery phase.</summary>
+    [JsonPropertyName("phase")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Phase { get; set; }
+
+    /// <summary>When the recovery cycle started.</summary>
+    [JsonPropertyName("started_at")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StartedAt { get; set; }
+
+    /// <summary>Estimated completion time.</summary>
+    [JsonPropertyName("estimated_eta")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? EstimatedEta { get; set; }
+}
+
+/// <summary>
+/// One PoP row of the edge overview: its node roster, serving floating IP, node deficit,
+/// in-flight recovery status, and current load.
+/// </summary>
+public class EdgeOverviewPoP
+{
+    /// <summary>PoP (edge service) UUID.</summary>
+    [JsonPropertyName("id")]
+    public string Id { get; set; } = string.Empty;
+
+    /// <summary>PoP service name.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>UpCloud zone.</summary>
+    [JsonPropertyName("zone")]
+    public string Zone { get; set; } = string.Empty;
+
+    /// <summary>Compute plan of the PoP VMs.</summary>
+    [JsonPropertyName("plan_name")]
+    public string PlanName { get; set; } = string.Empty;
+
+    /// <summary>PoP lifecycle status.</summary>
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+
+    /// <summary>Number of VMs currently in the PoP.</summary>
+    [JsonPropertyName("node_count")]
+    public int NodeCount { get; set; }
+
+    /// <summary>Desired number of VMs.</summary>
+    [JsonPropertyName("target_node_count")]
+    public int TargetNodeCount { get; set; }
+
+    /// <summary>Node shortfall against the target.</summary>
+    [JsonPropertyName("deficit")]
+    public int Deficit { get; set; }
+
+    /// <summary>The floating IP currently serving traffic for the PoP.</summary>
+    [JsonPropertyName("serving_fip")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ServingFip { get; set; }
+
+    /// <summary>In-flight HA recovery status; null when no recovery is active.</summary>
+    [JsonPropertyName("recovery")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EdgeRecoveryStatus? Recovery { get; set; }
+
+    /// <summary>The PoP's node roster.</summary>
+    [JsonPropertyName("nodes")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EdgeOverviewNode>? Nodes { get; set; }
+
+    /// <summary>Per-PoP autoscale telemetry; null when unavailable.</summary>
+    [JsonPropertyName("autoscale_state")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EdgeAutoscaleState? AutoscaleState { get; set; }
+}
+
+/// <summary>
+/// The consolidated, read-only snapshot of the edge fleet for the admin console: the static
+/// autoscale policy plus one row per PoP.
+/// </summary>
+public class EdgeOverview
+{
+    /// <summary>The static (display-only) autoscale policy.</summary>
+    [JsonPropertyName("autoscale")]
+    public EdgeAutoscaleConfig Autoscale { get; set; } = new();
+
+    /// <summary>One row per PoP.</summary>
+    [JsonPropertyName("pops")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EdgeOverviewPoP>? PoPs { get; set; }
+}
+
+/// <summary>Aggregated HA recovery activity for one service kind.</summary>
+public class EdgeRecoveryByKind
+{
+    /// <summary>Service kind the aggregate is for.</summary>
+    [JsonPropertyName("service_kind")]
+    public string ServiceKind { get; set; } = string.Empty;
+
+    /// <summary>Recovery attempts in the window.</summary>
+    [JsonPropertyName("attempts")]
+    public int Attempts { get; set; }
+
+    /// <summary>Recovery errors in the window.</summary>
+    [JsonPropertyName("errors")]
+    public int Errors { get; set; }
+
+    /// <summary>Average recovery duration, in seconds.</summary>
+    [JsonPropertyName("avg_duration_seconds")]
+    public double AvgDurationSeconds { get; set; }
+}
+
+/// <summary>One service's current node deficit.</summary>
+public class EdgeRecoveryDeficit
+{
+    /// <summary>Service UUID.</summary>
+    [JsonPropertyName("service_id")]
+    public string ServiceId { get; set; } = string.Empty;
+
+    /// <summary>Current node deficit.</summary>
+    [JsonPropertyName("deficit")]
+    public double Deficit { get; set; }
+}
+
+/// <summary>The failed-node reconciler loop counters.</summary>
+public class EdgeReconcilerTicks
+{
+    /// <summary>Services scanned by the reconciler.</summary>
+    [JsonPropertyName("scanned")]
+    public int Scanned { get; set; }
+
+    /// <summary>Replacement candidates found.</summary>
+    [JsonPropertyName("candidates_found")]
+    public int CandidatesFound { get; set; }
+
+    /// <summary>Reconciler query failures.</summary>
+    [JsonPropertyName("query_failed")]
+    public int QueryFailed { get; set; }
+}
+
+/// <summary>
+/// A snapshot of the shared HA recovery telemetry read from the in-process metrics gatherer:
+/// recovery attempts, errors, and average duration per service kind; the failed-node
+/// reconciler loop counters; and the per-service node deficit.
+/// </summary>
+public class EdgeRecovery
+{
+    /// <summary>Recovery aggregates per service kind.</summary>
+    [JsonPropertyName("by_kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EdgeRecoveryByKind>? ByKind { get; set; }
+
+    /// <summary>Current node deficit per service.</summary>
+    [JsonPropertyName("deficit_by_service")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EdgeRecoveryDeficit>? DeficitByService { get; set; }
+
+    /// <summary>The failed-node reconciler loop counters.</summary>
+    [JsonPropertyName("reconciler_ticks")]
+    public EdgeReconcilerTicks ReconcilerTicks { get; set; } = new();
+}
+
+/// <summary>
+/// One app routed through the edge, with the PoP zone it is served from and its measured
+/// request rate over the window. RequestsPerSec is zero for a linked-but-idle app.
+/// </summary>
+public class EdgeRouteApp
+{
+    /// <summary>App service UUID.</summary>
+    [JsonPropertyName("service_id")]
+    public string ServiceId { get; set; } = string.Empty;
+
+    /// <summary>App service name.</summary>
+    [JsonPropertyName("name")]
+    public string Name { get; set; } = string.Empty;
+
+    /// <summary>App service status.</summary>
+    [JsonPropertyName("status")]
+    public string Status { get; set; } = string.Empty;
+
+    /// <summary>Zone of the PoP the app is served from.</summary>
+    [JsonPropertyName("zone")]
+    public string Zone { get; set; } = string.Empty;
+
+    /// <summary>Measured per-PoP request rate over the window.</summary>
+    [JsonPropertyName("requests_per_sec")]
+    public double RequestsPerSec { get; set; }
+}
+
+/// <summary>
+/// The apps currently routed through the edge and their per-PoP request rate, ordered
+/// busiest first.
+/// </summary>
+public class EdgeRoutes
+{
+    /// <summary>Aggregation window, in minutes.</summary>
+    [JsonPropertyName("window_minutes")]
+    public int WindowMinutes { get; set; }
+
+    /// <summary>The routed apps, busiest first.</summary>
+    [JsonPropertyName("apps")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<EdgeRouteApp>? Apps { get; set; }
+}

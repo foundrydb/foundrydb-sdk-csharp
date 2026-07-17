@@ -373,6 +373,152 @@ public class EdgeGatewayApi
         await _client.PostAsync($"/app-services/{appServiceId}/edge/rollout/abort", request, orgId: null, ct).ConfigureAwait(false);
     }
 
+    // ----- Edge fleet administration (admin only) -----
+    //
+    // The platform-owned edge gateway PoPs are created, scaled, rolled, and retired only
+    // through the admin endpoints under /admin/edge. A PoP is one edge service with
+    // NodeCount >= 2 (a primary that holds the serving floating IP plus one or more hot
+    // standbys) for intra-PoP high availability.
+
+    /// <summary>
+    /// Lists the live edge fleet (admin only).
+    /// </summary>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<List<EdgeNode>> ListEdgeNodesAsync(CancellationToken ct = default)
+    {
+        var json = await _client.GetAsync("/admin/edge/nodes", orgId: null, ct).ConfigureAwait(false);
+        return DeserializeList<EdgeNode>(json, "nodes");
+    }
+
+    /// <summary>
+    /// Provisions a new edge PoP in the requested zone (admin only). The edge state machine
+    /// drives it from Pending to Running; poll <see cref="ListEdgeNodesAsync"/> for status.
+    /// </summary>
+    /// <param name="request">The zone (required) and optional plan and node count.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeNode> CreateEdgeNodeAsync(CreateEdgeNodeRequest request, CancellationToken ct = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        RequireId(request.Zone, nameof(request.Zone));
+
+        var json = await _client.PostAsync("/admin/edge/nodes", request, orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeNode>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge node object.");
+    }
+
+    /// <summary>
+    /// Sets an edge PoP's desired VM count (admin only), backfilling standbys to scale up or
+    /// retiring the newest standbys (never the primary) to scale down. The PoP must be
+    /// Running; the change converges asynchronously.
+    /// </summary>
+    /// <param name="nodeId">PoP (edge service) UUID.</param>
+    /// <param name="request">The desired node count (at least 1; 2 or more keeps HA).</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task ScaleEdgeNodeAsync(string nodeId, EdgeNodeScaleRequest request, CancellationToken ct = default)
+    {
+        RequireId(nodeId, nameof(nodeId));
+        if (request is null) throw new ArgumentNullException(nameof(request));
+
+        await _client.PatchAsync($"/admin/edge/nodes/{nodeId}", request, orgId: null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Queues an edge PoP for deletion through the standard deletion states (admin only). The
+    /// node is removed asynchronously.
+    /// </summary>
+    /// <param name="nodeId">PoP (edge service) UUID.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task DeleteEdgeNodeAsync(string nodeId, CancellationToken ct = default)
+    {
+        RequireId(nodeId, nameof(nodeId));
+        await _client.DeleteAsync($"/admin/edge/nodes/{nodeId}", orgId: null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Begins a graceful, one-node-at-a-time roll of an edge PoP onto the current active base
+    /// template (admin only). The PoP keeps serving throughout. It is idempotent: if a roll is
+    /// already in progress it returns the current status instead of starting a second one.
+    /// </summary>
+    /// <param name="nodeId">PoP (edge service) UUID.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeRollStatus> StartEdgeRollAsync(string nodeId, CancellationToken ct = default)
+    {
+        RequireId(nodeId, nameof(nodeId));
+        var json = await _client.PostAsync($"/admin/edge/nodes/{nodeId}/roll", null, orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeRollStatus>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge roll status object.");
+    }
+
+    /// <summary>
+    /// Reports an edge PoP's current roll progress (admin only).
+    /// </summary>
+    /// <param name="nodeId">PoP (edge service) UUID.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeRollStatus> GetEdgeRollAsync(string nodeId, CancellationToken ct = default)
+    {
+        RequireId(nodeId, nameof(nodeId));
+        var json = await _client.GetAsync($"/admin/edge/nodes/{nodeId}/roll", orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeRollStatus>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge roll status object.");
+    }
+
+    /// <summary>
+    /// Clears an edge PoP's roll marker so the reconciler stops retiring further nodes (admin
+    /// only). Any in-flight replacement completes normally.
+    /// </summary>
+    /// <param name="nodeId">PoP (edge service) UUID.</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task CancelEdgeRollAsync(string nodeId, CancellationToken ct = default)
+    {
+        RequireId(nodeId, nameof(nodeId));
+        await _client.DeleteAsync($"/admin/edge/nodes/{nodeId}/roll", orgId: null, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Returns the consolidated read-only edge fleet snapshot (admin only): the autoscale
+    /// policy plus one row per PoP with its node roster, serving floating IP, node deficit,
+    /// in-flight recovery status, and load.
+    /// </summary>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeOverview> GetEdgeOverviewAsync(CancellationToken ct = default)
+    {
+        var json = await _client.GetAsync("/admin/edge/overview", orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeOverview>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge overview object.");
+    }
+
+    /// <summary>
+    /// Returns a snapshot of the shared HA recovery telemetry (admin only): recovery attempts,
+    /// errors, and average duration per service kind; the failed-node reconciler loop counters;
+    /// and the per-service node deficit.
+    /// </summary>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeRecovery> GetEdgeRecoveryAsync(CancellationToken ct = default)
+    {
+        var json = await _client.GetAsync("/admin/edge/recovery", orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeRecovery>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge recovery object.");
+    }
+
+    /// <summary>
+    /// Returns the live edge routing topology (admin only): the apps routed through the edge
+    /// and their measured per-PoP request rate. Pass a positive <paramref name="windowMinutes"/>
+    /// to set the aggregation window (0 uses the server default of 5 minutes; values above 1440
+    /// are clamped server-side).
+    /// </summary>
+    /// <param name="windowMinutes">Aggregation window in minutes (0 uses the server default).</param>
+    /// <param name="ct">Cancellation token.</param>
+    public async Task<EdgeRoutes> GetEdgeRoutesAsync(int windowMinutes = 0, CancellationToken ct = default)
+    {
+        var path = "/admin/edge/routes";
+        if (windowMinutes > 0)
+            path += $"?window_minutes={windowMinutes}";
+
+        var json = await _client.GetAsync(path, orgId: null, ct).ConfigureAwait(false);
+        return Deserialize<EdgeRoutes>(json)
+            ?? throw new FoundryDBException(200, "Deserialization Error", "Response did not contain an edge routes object.");
+    }
+
     // ----- Helpers -----
 
     private static void RequireId(string value, string paramName)
