@@ -9,6 +9,7 @@ using FoundryDB.SDK.Auth;
 using FoundryDB.SDK.Backups;
 using FoundryDB.SDK.Compliance;
 using FoundryDB.SDK.EdgeGateway;
+using FoundryDB.SDK.Inference;
 using FoundryDB.SDK.Models;
 using FoundryDB.SDK.Organizations;
 using FoundryDB.SDK.Queues;
@@ -105,6 +106,9 @@ public class FoundryDBClient : IDisposable
     /// <summary>Vertical starter stack operations (templates, preview, launch, retry).</summary>
     public StacksApi Stacks { get; }
 
+    /// <summary>Managed inference LoRA fine-tuned adapter registry operations (register, list, promote).</summary>
+    public InferenceServicesApi InferenceServices { get; }
+
     // ----- Constructors -----
 
     /// <summary>
@@ -162,6 +166,7 @@ public class FoundryDBClient : IDisposable
         Compliance = new ComplianceApi(this);
         Attachments = new AttachmentsApi(this);
         Stacks = new StacksApi(this);
+        InferenceServices = new InferenceServicesApi(this);
     }
 
     // ----- Convenience top-level methods -----

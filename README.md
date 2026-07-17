@@ -275,6 +275,50 @@ Console.WriteLine($"Fleet converging on config version {updated.ConfigVersion}")
 | `ConfigVersion` | `long` | Desired-state version the fleet converges on |
 | `Applications` | `List<EdgeApplicationStatusItem>?` | Per-PoP convergence entries |
 
+### Managed Inference Adapters
+
+Manage the customer LoRA fine-tuned adapter registry for a managed inference service (an open-weight LLM served by vLLM on a dedicated GPU). Register an uploaded adapter version, then promote it to hot-load it into vLLM with no restart. Methods live on `client.InferenceServices`.
+
+```csharp
+// 1. After uploading the adapter artifact (adapter_model.safetensors +
+//    adapter_config.json) to the org's Files bucket, register the version.
+InferenceModelAdapter adapter = await client.InferenceServices.RegisterAdapterAsync(
+    new RegisterInferenceAdapterRequest
+    {
+        BaseModelId = "mistral-small",
+        ServedModelName = "support-bot",
+        Version = 3,
+        FilesBucket = "org-1-adapters",
+        FilesKeyPrefix = "support-bot/v3",
+        AdapterSha256 = "3b1e...", // 64-char lowercase hex sha256
+        SizeBytes = 104857600,
+        BaseModelLicense = "apache-2.0"
+    }, ct);
+// adapter.Status == "uploaded" — not yet on a GPU
+
+// 2. List the versions relevant to a service: the ones bound to it (active +
+//    superseded history) plus the org's uploaded, not-yet-promoted versions
+//    trained on the service's base model.
+List<InferenceModelAdapter> adapters = await client.InferenceServices.ListAdaptersAsync("service-uuid", ct);
+
+// 3. Promote a version onto the serving GPU. It becomes "active" and any
+//    previously active version is marked "superseded".
+InferenceModelAdapter active = await client.InferenceServices.PromoteAdapterAsync("service-uuid", adapter.Id, ct);
+
+// Rollback is the same call on a prior (superseded) version — no separate route.
+await client.InferenceServices.PromoteAdapterAsync("service-uuid", previousAdapterId, ct);
+```
+
+Method surface:
+
+```csharp
+client.InferenceServices.RegisterAdapterAsync(req, ct)
+client.InferenceServices.ListAdaptersAsync(serviceId, ct)
+client.InferenceServices.PromoteAdapterAsync(serviceId, adapterId, ct)
+```
+
+Once active, the service answers to the adapter as `foundrydb_managed/<served_model_name>` on its OpenAI-compatible endpoint.
+
 ## Error Handling
 
 All API errors throw `FoundryDBException`:
